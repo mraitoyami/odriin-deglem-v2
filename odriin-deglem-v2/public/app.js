@@ -42,7 +42,7 @@
   const MOODS = [["great", "Баяртай"], ["ok", "Тайван"], ["tired", "Ядарсан"], ["upset", "Бухимдсан"]];
   const OFFSCREEN = [["draw", "Зураг"], ["clay", "Шавар"], ["ball", "Бөмбөг"], ["geo", "Газарзүй"], ["other", "Бусад"]];
   const REWARD_ICONS = [["glove", "Бээлий"], ["ball", "Бөмбөг"], ["socks", "Оймс"], ["timer", "Нэмэлт цаг"], ["palette", "Бүтээлч ажил"], ["gift", "Бэлэг"], ["star", "Од"]];
-  const HISTORY_DAYS = 60; // ачаалах түүхийн хугацаа
+  const HISTORY_DAYS = 120; // ачаалах түүхийн хугацаа (долоо хоног, сарын харьцуулалтад хүрэлцэнэ)
 
   /* ================= 2. ОГНОО (Улаанбаатарын цагаар, сервер талын today_ub()-тэй таарна) ================= */
 
@@ -384,6 +384,7 @@
     chevLeft: '<path d="m15 18-6-6 6-6"/>',
     chevRight: '<path d="m9 18 6-6-6-6"/>',
     target: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+    chart: '<path d="M3 3v18h18"/><path d="M7 15v2M11 11v6M15 7v10M19 12v5"/>',
     pencil: '<path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
     trash: '<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
     plus: '<path d="M12 5v14M5 12h14"/>',
@@ -818,37 +819,90 @@
   }
 
   /* ---------- Багш: сурагчдын жагсаалт ---------- */
-  /** Сүүлийн 7 хоногийн өдөр бүрийн биелэлт (жижиг багана) */
+  /* ---------- Багш: ахицын тооцоо (бүгд database-д хадгалагдсан бүртгэлээс) ---------- */
+  /** Нэг өдрийн үзүүлэлт. Бүртгэлгүй өдрийг 0% гэж тооцохгүй: pct = null. */
+  function dayStats(s, d) {
+    const logs = db.task_logs.filter((l) => l.student_id === s.id && l.log_date === d), h = dailyLog(s.id, d), p = progress(s.id, d);
+    const taskRec = logs.length > 0;
+    return {
+      d, taskRec, rec: taskRec || !!h, h,
+      pct: taskRec ? p.pct : null, done: p.done, total: p.total, help: p.help,
+      partial: logs.filter((l) => l.status === "partial").length,
+      pts: logs.reduce((a, l) => a + (l.points || 0), 0),
+      screen: h && h.screen_minutes != null ? h.screen_minutes : null,
+      move: h && h.movement_minutes != null ? h.movement_minutes : null,
+      bed: h ? h.bed_time || null : null, wake: h ? h.wake_time || null : null,
+    };
+  }
+  /** Өдрийн үнэлгээ: биелэлтийн хувийг сурагчийн зорилготой харьцуулна */
+  function dayRating(s, st) {
+    if (!st.rec) return { k: "none", label: "Бүртгэл байхгүй" };
+    if (st.pct == null) return { k: "none", label: "Даалгавар тэмдэглээгүй" };
+    if (st.pct >= s.goal_pct) return { k: "good", label: "Зорилгод хүрсэн" };
+    if (st.pct >= 50) return { k: "mid", label: "Дунд зэрэг" };
+    return { k: "low", label: "Дэмжлэг хэрэгтэй" };
+  }
+  /** Биелэлтийн хувиар шар өнгийн түвшин: зорилгод хүрсэн → бүтэн шар, дунд → цайвар, бага → маш цайвар */
+  const pctLevel = (s, pct) => (pct == null ? "none" : pct >= s.goal_pct ? "hi" : pct >= 50 ? "mid" : "low");
+  const historyStart = () => addDays(today(), -HISTORY_DAYS);
+  /** Хугацааны нэгдсэн үзүүлэлт (from…to, хоёулаа орно). Ирээдүйн өдрийг тооцохгүй. */
+  function rangeStats(s, from, to) {
+    const t = today(), end = to > t ? t : to, days = [];
+    for (let d = from; d <= end; d = addDays(d, 1)) days.push(dayStats(s, d));
+    const tr = days.filter((x) => x.taskRec), sc = days.filter((x) => x.screen != null), mv = days.filter((x) => x.move != null);
+    const best = tr.slice().sort((a, b) => b.pct - a.pct || b.pts - a.pts || b.d.localeCompare(a.d))[0] || null;
+    return {
+      days, recDays: days.filter((x) => x.rec).length, taskDays: tr.length, covered: from >= historyStart(),
+      // Нийт биелэлт: бүх өдрийн даалгаврыг нэгтгэж (хийсэн = 1, хэсэгчлэн = 0.5) — өдрийн дундажтай ижил дүрэм
+      completion: tr.length ? Math.round(tr.reduce((a, x) => a + x.pct * x.total, 0) / Math.max(1, tr.reduce((a, x) => a + x.total, 0))) : null,
+      avgPct: tr.length ? Math.round(tr.reduce((a, x) => a + x.pct, 0) / tr.length) : null,
+      pts: tr.length ? tr.reduce((a, x) => a + x.pts, 0) : null,
+      avgPts: tr.length ? Math.round(tr.reduce((a, x) => a + x.pts, 0) / tr.length) : null,
+      avgScreen: sc.length ? Math.round(sc.reduce((a, x) => a + x.screen, 0) / sc.length) : null,
+      move: mv.length ? mv.reduce((a, x) => a + x.move, 0) : null,
+      best,
+    };
+  }
+  const dayHref = (s, d) => `#/t/student/${s.id}/day/${d}`;
+
+  /** Сүүлийн 7 хоног: өдөр бүрийн хувь, шар өнгийн түвшин; дарахад тухайн өдрийн дэлгэрэнгүй */
   function miniWeek(s) {
     const t = today();
-    return `<div class="mini-week" role="img" aria-label="Сүүлийн 7 хоногийн биелэлт">${lastDays(7, t).map((d) => {
-      const p = progress(s.id, d), x = parseDate(d);
-      return `<span class="mw-day" title="${formatShort(d)}: ${p.total ? p.pct + "%" : "—"}">
-        <span class="mw-bar"><span style="height:${p.total ? Math.max(p.pct, 4) : 0}%"${p.help ? ' class="help"' : ""}></span></span>
-        <span class="mw-lbl${d === t ? " strong" : ""}">${WEEKDAYS_SHORT[x.getUTCDay()]}</span></span>`;
+    return `<div class="mini-week" aria-label="Сүүлийн 7 хоногийн биелэлт">${lastDays(7, t).map((d) => {
+      const st = dayStats(s, d), x = parseDate(d), lv = pctLevel(s, st.pct);
+      const txt = st.pct == null ? (st.rec ? "—" : "·") : st.pct + "%";
+      return `<a class="mw-day lv-${lv}" href="${dayHref(s, d)}" aria-label="${formatShort(d)}: ${st.pct == null ? dayRating(s, st).label : st.pct + "% биелэлт"}">
+        <span class="mw-bar"><span style="height:${st.pct == null ? 0 : Math.max(st.pct, 6)}%"></span></span>
+        <span class="mw-pct num">${txt}</span>
+        <span class="mw-lbl${d === t ? " strong" : ""}">${d === t ? "Өнөө" : WEEKDAYS_SHORT[x.getUTCDay()]}</span></a>`;
     }).join("")}</div>`;
   }
   function viewTeacherHome() {
     const t = today(), list = myStudents();
-    return `${pageHead("Хариуцсан сурагчид", formatLong(t), "Өнөөдрийн биелэлт, оноо, сүүлийн 7 хоног. Дэлгэрэнгүйг сурагч дээр дарж харна.")}
+    return `${pageHead("Хариуцсан сурагчид", formatLong(t), "Өнөөдрийн биелэлт, оноо, сүүлийн 7 хоног. Өдөр дээр дарж тухайн өдрийн дэлгэрэнгүйг харна.")}
     <section class="card">${list.length ? `<ul class="list">${list.map((s) => {
       const p = progress(s.id, t), pts = points(s.id).balance, kids = db.parents.filter((x) => x.student_id === s.id).length;
-      return `<li><a class="list-row student-row" href="#/t/student/${s.id}">
-        <div class="grow">
-          <div class="row between" style="align-items:baseline;gap:4px 12px">
-            <p class="strong">${esc(s.full_name)} <span class="muted small" style="font-weight:400">${esc(s.class_name || "")}</span></p>
-            <p class="num small"><span class="tag">${pts} оноо</span></p>
-          </div>
-          <p class="num muted small" style="margin-top:4px">Өнөөдөр: ${p.total ? `${p.pct}% · ${p.done}/${p.total} хийсэн` : "Даалгаваргүй"}${p.help ? ` <span class="status help">${p.help} дэмжлэг</span>` : ""}${db.parentFeature ? ` · эцэг эх ${kids}` : ""}</p>
-          <div style="margin-top:8px">${progressBar(p.pct, s.full_name + " өнөөдрийн ахиц")}</div>
-          ${p.total || tasksOf(s.id).length ? miniWeek(s) : ""}
-        </div>${icon("chevRight")}</a></li>`;
+      const w = rangeStats(s, addDays(t, -6), t);
+      return `<li class="student-item">
+        <a class="student-link" href="#/t/student/${s.id}">
+          <div class="grow">
+            <div class="row between" style="align-items:baseline;gap:4px 12px">
+              <p class="strong">${esc(s.full_name)} <span class="muted small" style="font-weight:400">${esc(s.class_name || "")}</span></p>
+              <p class="num small"><span class="tag">${pts} оноо</span></p>
+            </div>
+            <p class="num muted small" style="margin-top:4px">Өнөөдөр: ${p.total ? `${p.pct}% · ${p.done}/${p.total} хийсэн` : "Даалгаваргүй"}${p.help ? ` <span class="status help">${p.help} дэмжлэг</span>` : ""}${db.parentFeature ? ` · эцэг эх ${kids}` : ""}</p>
+            <div style="margin-top:8px">${progressBar(p.pct, s.full_name + " өнөөдрийн ахиц")}</div>
+          </div>${icon("chevRight")}</a>
+        ${p.total || tasksOf(s.id).length ? `<div class="student-week">
+          <div class="row between small"><span class="muted">Сүүлийн 7 хоног</span><span class="muted num">${w.avgPct == null ? "бүртгэлгүй" : `дундаж ${w.avgPct}% · +${w.pts} оноо`}</span></div>
+          ${miniWeek(s)}</div>` : ""}
+      </li>`;
     }).join("")}</ul>` : empty("Танд хариуцуулсан сурагч алга", "Сургуулийн админ таны аккаунтыг сурагчтай холбосны дараа энд харагдана.")}</section>`;
   }
 
   /* ---------- Багш: нэг сурагч ---------- */
   const TEACHER_TABS = [["overview", "Тойм"], ["tasks", "Даалгавар"], ["schedule", "Хуваарь"], ["rewards", "Шагнал"], ["notes", "Тэмдэглэл, зорилго"], ["settings", "Тохиргоо"]];
-  function viewTeacherStudent(id, tab) {
+  function viewTeacherStudent(id, tab, params = new URLSearchParams()) {
     const s = getStudent(id);
     if (!s) return `<div class="card">${empty("Сурагч олдсонгүй", 'Энэ сурагч танд хариуцуулагдаагүй байна. <a href="#/t">Жагсаалт руу буцах</a>')}</div>`;
     const panel = { overview: tOverview, tasks: tTasks, schedule: tSchedule, rewards: tRewards, notes: tNotes, settings: tSettings }[tab] || tOverview;
@@ -856,7 +910,7 @@
       ${pageHead(s.full_name, "", esc(s.class_name || "51 дүгээр сургууль"))}
       <div class="pills" role="tablist" aria-label="Сурагчийн хэсгүүд">${TEACHER_TABS.map(([k, label]) =>
         `<button type="button" class="pill-btn" role="tab" id="tab-${k}" aria-selected="${tab === k}" data-action="tab" data-tab="${k}">${label}</button>`).join("")}</div>
-      <div role="tabpanel">${panel(s)}</div>`;
+      <div role="tabpanel">${panel(s, params)}</div>`;
   }
 
   function seedCard(s) {
@@ -867,7 +921,7 @@
       ${ui.status.seed && ui.status.seed.ok === false ? `<div style="padding:0 20px 20px">${errorAlert(ui.status.seed.text)}</div>` : ""}</section>`;
   }
 
-  function tOverview(s) {
+  function tOverview(s, params = new URLSearchParams()) {
     const t = today(), p = progress(s.id, t), note = studentNote(s.id, t);
     if (!tasksOf(s.id, true).length) return seedCard(s);
     const helps = db.task_logs.filter((l) => l.student_id === s.id && l.status === "help" && l.log_date >= addDays(t, -6)).sort((a, b) => b.log_date.localeCompare(a.log_date));
@@ -883,11 +937,175 @@
       <section class="card"><div class="card-head"><div><h2>Дэмжлэг хэрэгтэй гэж тэмдэглэсэн</h2><p>Сүүлийн 7 хоног</p></div></div>
         ${helps.length ? `<ul class="list card-body">${helps.map((h) => `<li class="list-row"><span class="grow">${esc(title(h.task_id))}</span><span class="num muted small">${formatShort(h.log_date)}</span></li>`).join("")}</ul>`
           : '<p class="muted" style="padding:8px 20px 20px;font-size:15px">Дэмжлэг хүссэн даалгавар алга.</p>'}</section>
-      <section class="card"><div class="card-head"><div><h2>Долоо хоног</h2><p>Дэлгэц, хөдөлгөөнийг сурагч эсвэл эцэг эх гараар оруулна</p></div></div><div class="card-body">${weekTable(s)}</div></section>
+      ${weekCard(s, params)}
       <section class="card"><div class="card-head"><div><h2>Өдрийн бүртгэл</h2><p>${formatLong(t)}</p></div></div><div style="margin-top:4px">${dailySummary(s, t)}</div></section>
       ${db.parentFeature ? parentsCard(s) : ""}
     </div>`;
   }
+  /* ---------- Багш: долоо хоног, үзүүлэлт ---------- */
+  const signed = (n) => (n > 0 ? "+" : n < 0 ? "−" : "±") + Math.abs(n);
+  /** Харьцуулалт: up = өсөх нь сайн эсэх. pp = хувийн зөрүү (пункт), бусад нь харьцангуй % */
+  function delta(cur, prev, { up = true, pp = false } = {}) {
+    if (cur == null || prev == null) return '<span class="muted">харьцуулах бүртгэлгүй</span>';
+    if (!pp && prev === 0) return cur === 0 ? '<span class="muted">өөрчлөлтгүй</span>' : '<span class="muted">өмнө нь 0</span>';
+    const v = pp ? cur - prev : Math.round(((cur - prev) / prev) * 100);
+    if (v === 0) return '<span class="muted">өөрчлөлтгүй</span>';
+    const good = (v > 0) === up;
+    return `<span class="delta ${good ? "good" : "bad"}">${v > 0 ? "▲" : "▼"} ${signed(v)}${pp ? " пункт" : "%"}</span>`;
+  }
+  const fmtPct = (v) => (v == null ? "—" : v + "%");
+  const fmtPts = (v) => (v == null ? "—" : v + " оноо");
+  const fmtMove = (v) => (v == null ? "—" : fmtMinutes(v));
+  function weekRow(s, d) {
+    const st = dayStats(s, d), t = today(), r = dayRating(s, st), over = st.screen != null && st.screen > s.screen_limit_min;
+    return `<li><a class="day-row${st.rec ? "" : " no-rec"}" href="${dayHref(s, d)}">
+      <span class="dr-date"><span class="strong">${d === t ? "Өнөөдөр" : formatShort(d)}</span>${d === t ? `<span class="muted small">${formatShort(d)}</span>` : ""}</span>
+      ${st.rec ? `<span class="dr-pct">${st.pct == null ? `<span class="muted small">${r.label}</span>` : `<span class="pct-bar lv-${pctLevel(s, st.pct)}"><span style="width:${st.pct}%"></span></span><span class="num small">${st.pct}%</span>`}</span>
+        <span class="dr-m"><span class="muted xs">Дэлгэц</span><span class="num${over ? " warn-text strong" : ""}">${fmtMinutes(st.screen)}</span></span>
+        <span class="dr-m"><span class="muted xs">Хөдөлгөөн</span><span class="num">${fmtMove(st.move)}</span></span>
+        <span class="dr-m"><span class="muted xs">Унтсан</span><span class="num">${st.bed || "—"}</span></span>`
+      : `<span class="dr-none muted">Бүртгэл байхгүй</span>`}
+      ${icon("chevRight", "sm")}</a></li>`;
+  }
+  function weekChart(s, cur, prev) {
+    const W = 320, H = 150, top = 12, base = 112, gw = W / 7, bw = 13;
+    const y = (v) => base - ((base - top) * v) / 100;
+    const goalY = y(s.goal_pct);
+    const bars = cur.days.map((c, i) => {
+      const p = prev.days[i], x = i * gw + gw / 2, lbl = WEEKDAYS_SHORT[parseDate(c.d).getUTCDay()];
+      const bar = (st, dx, cls) => st && st.pct != null
+        ? `<rect class="${cls}" x="${x + dx}" y="${y(st.pct)}" width="${bw}" height="${base - y(st.pct)}" rx="3"><title>${formatShort(st.d)}: ${st.pct}%</title></rect>`
+        : `<rect class="${cls} empty" x="${x + dx}" y="${base - 2}" width="${bw}" height="2" rx="1"><title>${st ? formatShort(st.d) : ""}: бүртгэлгүй</title></rect>`;
+      return `${bar(p, -bw - 1, "c-prev")}${bar(c, 1, "c-cur")}<text x="${x}" y="${base + 18}" text-anchor="middle" class="c-lbl">${lbl}</text>`;
+    }).join("");
+    return `<svg class="wchart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Энэ ба өмнөх долоо хоногийн өдөр бүрийн биелэлт">
+      ${[0, 50, 100].map((v) => `<line x1="0" x2="${W}" y1="${y(v)}" y2="${y(v)}" class="c-grid"/><text x="0" y="${y(v) - 3}" class="c-axis">${v}%</text>`).join("")}
+      <line x1="0" x2="${W}" y1="${goalY}" y2="${goalY}" class="c-goal"/><text x="${W}" y="${goalY - 4}" text-anchor="end" class="c-axis">зорилго ${s.goal_pct}%</text>
+      ${bars}</svg>
+      <div class="legend small"><span><i class="lg cur"></i>Сонгосон долоо хоног</span><span><i class="lg prev"></i>Өмнөх долоо хоног</span></div>`;
+  }
+  function statsPanel(s, end) {
+    const cur = rangeStats(s, addDays(end, -6), end), prev = rangeStats(s, addDays(end, -13), addDays(end, -7));
+    const e = parseDate(end), mStart = end.slice(0, 8) + "01";
+    const pm = new Date(Date.UTC(e.getUTCFullYear(), e.getUTCMonth() - 1, 1)), pmLast = new Date(Date.UTC(e.getUTCFullYear(), e.getUTCMonth(), 0)).getUTCDate();
+    const pmStart = pm.toISOString().slice(0, 10), pmEnd = pmStart.slice(0, 8) + String(Math.min(e.getUTCDate(), pmLast)).padStart(2, "0");
+    const mc = rangeStats(s, mStart, end), mp = rangeStats(s, pmStart, pmEnd);
+    const kpi = (k, v, sub = "") => `<div class="kpi"><p class="kpi-k">${k}</p><p class="kpi-v num">${v}</p>${sub ? `<p class="kpi-s">${sub}</p>` : ""}</div>`;
+    const cmpRow = (k, a, b, o) => `<li class="cmp-row"><span>${k}</span><span class="num muted small">${a} · өмнө ${b}</span>${delta(o.c, o.p, o)}</li>`;
+    const mName = (d) => `${parseDate(d).getUTCMonth() + 1}/${parseDate(d).getUTCDate()}`;
+    return `<div class="stats-panel" id="week-stats">
+      <h3 class="sp-h">Энэ долоо хоног <span class="muted small">${mName(addDays(end, -6))} – ${mName(end)}</span></h3>
+      ${cur.taskDays ? `<div class="kpis">
+        ${kpi("Нийт биелэлт", fmtPct(cur.completion), `${cur.days.reduce((a, x) => a + (x.taskRec ? x.done : 0), 0)} даалгавар хийсэн`)}
+        ${kpi("Өдрийн дундаж", fmtPct(cur.avgPct), `${cur.taskDays} өдөр бүртгэлтэй`)}
+        ${kpi("Авсан оноо", cur.pts ?? "—", "даалгавраас")}
+        ${kpi("Дэлгэц, дундаж", cur.avgScreen == null ? "—" : fmtMinutes(cur.avgScreen), `хязгаар ${fmtMinutes(s.screen_limit_min)}`)}
+        ${kpi("Хөдөлгөөн, нийт", fmtMove(cur.move))}
+        ${kpi("Хамгийн сайн өдөр", cur.best ? formatShort(cur.best.d) : "—", cur.best ? `${cur.best.pct}% · +${cur.best.pts} оноо` : "")}
+      </div>` : '<p class="muted" style="font-size:15px">Энэ долоо хоногт даалгаврын бүртгэл алга.</p>'}
+      <h3 class="sp-h">Өмнөх долоо хоногтой харьцуулахад</h3>
+      <ul class="cmp">
+        ${cmpRow("Өдрийн дундаж биелэлт", fmtPct(cur.avgPct), fmtPct(prev.avgPct), { c: cur.avgPct, p: prev.avgPct, pp: true })}
+        ${cmpRow("Хөдөлгөөн, нийт", fmtMove(cur.move), fmtMove(prev.move), { c: cur.move, p: prev.move })}
+        ${cmpRow("Дэлгэц, өдрийн дундаж", cur.avgScreen == null ? "—" : fmtMinutes(cur.avgScreen), prev.avgScreen == null ? "—" : fmtMinutes(prev.avgScreen), { c: cur.avgScreen, p: prev.avgScreen, up: false })}
+        ${cmpRow("Өдрийн дундаж оноо", cur.avgPts ?? "—", prev.avgPts ?? "—", { c: cur.avgPts, p: prev.avgPts })}
+      </ul>
+      ${prev.covered ? "" : '<p class="muted xs">Өмнөх долоо хоногийн зарим өдөр ачаалсан түүхээс өмнө байна.</p>'}
+      <h3 class="sp-h">Өдөр бүрийн биелэлт</h3>
+      ${weekChart(s, cur, prev)}
+      <h3 class="sp-h">Сарын харьцуулалт <span class="muted small">${mName(mStart)}–${mName(end)} ба ${mName(pmStart)}–${mName(pmEnd)}</span></h3>
+      <ul class="cmp">
+        ${cmpRow("Дундаж биелэлт", fmtPct(mc.avgPct), fmtPct(mp.avgPct), { c: mc.avgPct, p: mp.avgPct, pp: true })}
+        ${cmpRow("Авсан оноо", fmtPts(mc.pts), fmtPts(mp.pts), { c: mc.pts, p: mp.pts })}
+        ${cmpRow("Хөдөлгөөн, нийт", fmtMove(mc.move), fmtMove(mp.move), { c: mc.move, p: mp.move })}
+        ${cmpRow("Дэлгэц, өдрийн дундаж", mc.avgScreen == null ? "—" : fmtMinutes(mc.avgScreen), mp.avgScreen == null ? "—" : fmtMinutes(mp.avgScreen), { c: mc.avgScreen, p: mp.avgScreen, up: false })}
+      </ul>
+      ${mp.covered ? "" : '<p class="muted xs">Өмнөх сарын зарим өдөр ачаалсан түүхээс өмнө байна.</p>'}
+      <p class="muted xs" style="margin-top:12px">Бүх тоо database-д хадгалагдсан бүртгэлээс тооцогдоно. Бүртгэлгүй өдрийг дундажид оруулахгүй. Биелэлт: хийсэн = 1, хэсэгчлэн = 0.5.</p>
+    </div>`;
+  }
+  function weekCard(s, params) {
+    const t = today(), maxW = Math.floor(HISTORY_DAYS / 7) - 1;
+    const w = Math.min(Math.max(parseInt(params.get("w") || "0", 10) || 0, 0), maxW), end = addDays(t, -7 * w);
+    const more = Math.min(Math.max(parseInt(params.get("n") || "0", 10) || 0, 0), maxW), showStats = params.get("stats") === "1";
+    const q = (o) => { const p = new URLSearchParams({ tab: "overview" }); const v = { w, n: more, stats: showStats ? 1 : 0, ...o };
+      if (v.w) p.set("w", v.w); if (v.n) p.set("n", v.n); if (v.stats) p.set("stats", "1"); return `#/t/student/${s.id}?${p}`; };
+    const from = addDays(end, -6), mName = (d) => `${parseDate(d).getUTCMonth() + 1}/${parseDate(d).getUTCDate()}`;
+    const days = [], last = addDays(end, -7 * (1 + more) + 1);
+    for (let d = end; d >= last && d >= historyStart(); d = addDays(d, -1)) days.push(d);
+    return `<section class="card week-card" id="week">
+      <div class="card-head">
+        <div><h2>Долоо хоног</h2><p class="num">${w === 0 ? "Энэ долоо хоног" : `${w} долоо хоногийн өмнө`} · ${mName(from)} – ${mName(end)}</p></div>
+        <a class="btn btn-secondary btn-sm stats-btn" href="${q({ stats: showStats ? 0 : 1 })}" aria-expanded="${showStats}" aria-controls="week-stats">${icon("chart", "sm")}Үзүүлэлт</a>
+      </div>
+      <nav class="week-nav" aria-label="Долоо хоног солих">
+        ${w < maxW ? `<a class="btn btn-ghost btn-sm" href="${q({ w: w + 1, n: 0 })}">${icon("chevLeft", "sm")}Өмнөх</a>` : '<span class="btn btn-ghost btn-sm" aria-disabled="true">' + icon("chevLeft", "sm") + "Өмнөх</span>"}
+        <a class="btn btn-ghost btn-sm${w === 0 ? " is-current" : ""}" href="${q({ w: 0, n: 0 })}" ${w === 0 ? 'aria-current="true"' : ""}>Энэ долоо хоног</a>
+        ${w > 0 ? `<a class="btn btn-ghost btn-sm" href="${q({ w: w - 1, n: 0 })}">Дараагийн${icon("chevRight", "sm")}</a>` : '<span class="btn btn-ghost btn-sm" aria-disabled="true" title="Ирээдүйн өдрүүдэд бүртгэл байхгүй">Дараагийн' + icon("chevRight", "sm") + "</span>"}
+      </nav>
+      ${showStats ? statsPanel(s, end) : ""}
+      <ul class="list card-body day-list">${days.map((d, i) => (i && i % 7 === 0 ? `<li class="week-sep muted xs">${mName(addDays(d, -6))} – ${mName(d)}</li>` : "") + weekRow(s, d)).join("")}</ul>
+      ${last > historyStart() ? `<div class="week-more"><a class="btn btn-secondary btn-sm" href="${q({ n: more + 1 })}">Өмнөх 7 хоногийг нэмж харах</a></div>`
+        : '<p class="muted xs week-more">Сүүлийн ' + HISTORY_DAYS + " хоногийн түүх харагдана.</p>"}
+    </section>`;
+  }
+
+  /* ---------- Багш: нэг өдрийн дэлгэрэнгүй ---------- */
+  function viewTeacherDay(id, d) {
+    const s = getStudent(id);
+    if (!s) return `<div class="card">${empty("Сурагч олдсонгүй", 'Энэ сурагч танд хариуцуулагдаагүй байна. <a href="#/t">Жагсаалт руу буцах</a>')}</div>`;
+    const t = today();
+    if (d > t) return `<a class="back" href="#/t/student/${s.id}">${icon("chevLeft", "sm")}${esc(s.full_name)}</a><div class="card">${empty("Ирээдүйн өдөр", "Энэ өдрийн бүртгэл хараахан үүсээгүй.")}</div>`;
+    const st = dayStats(s, d), r = dayRating(s, st), h = st.h, sm = statusMap(s.id, d);
+    const logs = db.task_logs.filter((l) => l.student_id === s.id && l.log_date === d);
+    const extra = logs.filter((l) => !tasksOf(s.id).some((x) => x.id === l.task_id)).map((l) => db.tasks.find((x) => x.id === l.task_id)).filter(Boolean);
+    const tasks = tasksOf(s.id).concat(extra);
+    const notes = db.teacher_notes.filter((n) => n.student_id === s.id && n.log_date === d).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+    const pResp = db.parent_responses.filter((x) => x.comment && dateOfTsLocal(x.done_at || x.updated_at) === d && db.parent_tasks.some((pt) => pt.id === x.task_id && pt.student_id === s.id));
+    const goal = dayGoal(s.id, d), note = h ? h.note : "";
+    const byGuardian = h && h.updated_by && db.parents.some((x) => x.parent_id === h.updated_by);
+    const prevD = addDays(d, -1), nextD = addDays(d, 1);
+    const kpi = (k, v, sub = "") => `<div class="kpi"><p class="kpi-k">${k}</p><p class="kpi-v num">${v}</p>${sub ? `<p class="kpi-s">${sub}</p>` : ""}</div>`;
+    const missing = st.taskRec ? st.total - st.done : null;
+    return `<a class="back" href="#/t/student/${s.id}">${icon("chevLeft", "sm")}${esc(s.full_name)}</a>
+      <header class="page-head day-head">
+        <div><h1>${d === t ? "Өнөөдөр · " : ""}${formatLong(d)}</h1></div>
+        <nav class="day-nav" aria-label="Өдөр солих">
+          ${prevD >= historyStart() ? `<a class="icon-btn" href="${dayHref(s, prevD)}" aria-label="Өмнөх өдөр">${icon("chevLeft")}</a>` : ""}
+          ${nextD <= t ? `<a class="icon-btn" href="${dayHref(s, nextD)}" aria-label="Дараагийн өдөр">${icon("chevRight")}</a>` : ""}
+        </nav>
+      </header>
+      <div class="stack">
+        <section class="card card-pad">
+          <div class="row between" style="align-items:center"><h2 style="font-size:17px">Өдрийн үнэлгээ</h2><span class="rating r-${r.k}">${r.label}</span></div>
+          ${st.rec ? `<div class="kpis" style="margin-top:16px">
+            ${kpi("Биелэлт", fmtPct(st.pct), `зорилго ${s.goal_pct}%`)}
+            ${kpi("Хийсэн", st.taskRec ? `${st.done}/${st.total}` : "—", st.partial ? `${st.partial} хэсэгчлэн` : "")}
+            ${kpi("Дутуу", missing == null ? "—" : missing, st.help ? `${st.help} дэмжлэг хэрэгтэй` : "")}
+            ${kpi("Авсан оноо", st.taskRec ? "+" + st.pts : "—", "даалгавраас")}
+          </div>
+          ${st.pct != null ? `<div style="margin-top:16px">${progressBar(st.pct, "Өдрийн биелэлт")}</div>` : ""}`
+          : '<p class="muted" style="margin-top:12px;font-size:15px">Энэ өдөр даалгавар тэмдэглээгүй, өдрийн бүртгэл ч бөглөөгүй байна.</p>'}
+        </section>
+        ${tasks.length ? `<section class="card"><div class="card-head"><div><h2>Даалгавар</h2><p>${st.taskRec ? `${st.done} хийсэн · ${st.partial} хэсэгчлэн · ${st.help} дэмжлэг · ${st.total - st.done - st.partial - st.help} тэмдэглээгүй` : "Энэ өдөр тэмдэглэгдээгүй"}</p></div></div>
+          <ul class="list card-body">${CATEGORIES.filter((c) => tasks.some((x) => x.category === c.id)).map((c) => `<li class="day-cat muted xs">${c.label}</li>` + tasks.filter((x) => x.category === c.id).map((x) => {
+            const l = logs.find((y) => y.task_id === x.id);
+            return `<li class="list-row"><span class="grow">${esc(x.title)}${x.active ? "" : ' <span class="muted xs">(одоо зогссон)</span>'}</span>${statusPill(sm.get(x.id))}<span class="num muted small day-pts">${l && l.points ? "+" + l.points : ""}</span></li>`;
+          }).join("")).join("")}</ul></section>` : ""}
+        <section class="card"><div class="card-head"><div><h2>Өдрийн бүртгэл</h2><p>Дэлгэц, хөдөлгөөн, нойрыг сурагч эсвэл эцэг эх гараар оруулна</p></div></div>
+          <div style="margin-top:4px">${dailySummary(s, d)}</div></section>
+        ${goal ? `<section class="card card-pad"><p class="muted small">Өдрийн зорилго</p><p style="margin-top:4px">${esc(goal)}</p></section>` : ""}
+        <section class="card"><div class="card-head"><div><h2>Тэмдэглэл</h2><p>Сурагч, эцэг эх, багш</p></div></div>
+          <div class="card-body notes-day">
+            ${note ? `<div class="nd"><p class="muted xs">Сурагчийн тэмдэглэл</p><p>${esc(note)}</p></div>` : ""}
+            ${h && h.sleep_note ? `<div class="nd"><p class="muted xs">${byGuardian ? "Эцэг эхийн ажиглалт" : "Нойр, ажиглалт"}</p><p>${esc(h.sleep_note)}</p></div>` : ""}
+            ${pResp.map((x) => `<div class="nd"><p class="muted xs">Эцэг эх · «${esc(db.parent_tasks.find((pt) => pt.id === x.task_id).title)}»</p><p>${esc(x.comment)}</p></div>`).join("")}
+            ${notes.map((n) => `<div class="nd"><p class="muted xs">Багшийн тэмдэглэл${n.share_with_parent ? "" : " · зөвхөн багшид"}</p><p>${esc(n.body)}</p></div>`).join("")}
+            ${!note && !(h && h.sleep_note) && !pResp.length && !notes.length ? '<p class="muted" style="font-size:15px">Энэ өдөр тэмдэглэл бичигдээгүй.</p>' : ""}
+          </div></section>
+      </div>`;
+  }
+
   function parentsCard(s) {
     const ps = db.parents.filter((x) => x.student_id === s.id);
     return `<section class="card"><div class="card-head"><div><h2>Эцэг эх / асран хамгаалагч</h2><p>${ps.length ? "Тэдэнд өгсөн даалгаврыг «Эцэг эх» хэсгээс удирдана" : "Холбогдоогүй"}</p></div>
@@ -1277,8 +1495,9 @@
           : path === "/s/history" ? viewStudentHistory()
           : viewStudentDay(m && m[1] <= today() ? m[1] : today());
       } else if (user.role === "teacher") {
+        const md = path.match(/^\/t\/student\/([\w-]+)\/day\/(\d{4}-\d{2}-\d{2})$/);
         const m = path.match(/^\/t\/student\/([\w-]+)$/);
-        content = m ? viewTeacherStudent(m[1], params.get("tab") || "overview") : path === "/t/parents" ? viewTeacherParents(params) : viewTeacherHome();
+        content = md ? viewTeacherDay(md[1], md[2]) : m ? viewTeacherStudent(m[1], params.get("tab") || "overview", params) : path === "/t/parents" ? viewTeacherParents(params) : viewTeacherHome();
       } else {
         content = path === "/p/week" ? viewParentWeek(params) : path === "/p/tasks" ? viewParentTasks(params) : viewParentToday(params);
       }
@@ -1289,12 +1508,16 @@
     if (dlg && !dlg.contains(document.activeElement)) document.getElementById("dlg-cancel")?.focus();
   }
 
+  // Долоо хоног солих, «Үзүүлэлт» нээх зэрэгт (зам, таб хэвээр) хуудсыг дээш гүйлгэхгүй
+  const viewKey = () => { const { path, params } = route(); return path + "|" + (params.get("tab") || ""); };
+  let lastViewKey = viewKey();
   window.addEventListener("hashchange", () => {
     captureDrafts();
     ui.status = {}; ui.errors = {}; ui.editing = null; ui.pickReward = null; ui.confirm = null;
     if (!location.hash.includes("tab=schedule")) ui.schedule = null;
+    const k = viewKey(), same = k === lastViewKey; lastViewKey = k;
     render();
-    try { window.scrollTo(0, 0); } catch (e) { /* ignore */ }
+    if (!same) { try { window.scrollTo(0, 0); } catch (e) { /* ignore */ } }
   });
 
   /* ---- товч ---- */
