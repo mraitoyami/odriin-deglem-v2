@@ -943,7 +943,6 @@
     </div>`;
   }
   /* ---------- Багш: долоо хоног, үзүүлэлт ---------- */
-  const signed = (n) => (n > 0 ? "+" : n < 0 ? "−" : "±") + Math.abs(n);
   /** Харьцуулалт: up = өсөх нь сайн эсэх. pp = хувийн зөрүү (пункт), бусад нь харьцангуй % */
   function delta(cur, prev, { up = true, pp = false } = {}) {
     if (cur == null || prev == null) return '<span class="muted">харьцуулах бүртгэлгүй</span>';
@@ -951,7 +950,8 @@
     const v = pp ? cur - prev : Math.round(((cur - prev) / prev) * 100);
     if (v === 0) return '<span class="muted">өөрчлөлтгүй</span>';
     const good = (v > 0) === up;
-    return `<span class="delta ${good ? "good" : "bad"}">${v > 0 ? "▲" : "▼"} ${signed(v)}${pp ? " пункт" : "%"}</span>`;
+    // Энгийн бичлэг: «12%-иар өссөн» / «1%-иар буурсан» (биелэлтийн хувьд хоёр хувийн зөрүү)
+    return `<span class="delta ${good ? "good" : "bad"}">${v > 0 ? "▲" : "▼"} ${Math.abs(v)}%-иар ${v > 0 ? "өссөн" : "буурсан"}</span>`;
   }
   const fmtPct = (v) => (v == null ? "—" : v + "%");
   const fmtPts = (v) => (v == null ? "—" : v + " оноо");
