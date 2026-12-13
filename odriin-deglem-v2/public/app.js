@@ -1659,13 +1659,29 @@
     const u = photoUrl(path);
     return `<img class="${cls}" data-path="${esc(path)}" alt="${esc(alt)}" decoding="async"${cls.includes("full") ? "" : ' loading="lazy"'}${u ? ` src="${esc(u)}"` : ""}>`;
   };
+  /** Зургийн төлөв: ачаалагдсан / ачаалж байна / алдаа (viewer-т spinner, «Дахин оролдох») */
+  function markImg(img) {
+    const p = img.dataset.path, broken = urlFailed.has(p) && !photoUrl(p);
+    const loaded = !broken && !!img.getAttribute("src") && img.complete && img.naturalWidth > 0;
+    img.closest(".ph-media")?.classList.toggle("is-loaded", loaded);
+    img.closest(".ph-media")?.classList.toggle("ph-broken", broken);
+    img.closest(".viewer-stage")?.classList.toggle("is-broken", broken);
+  }
+  // Зураг татагдаж дуусах, эсвэл татагдахгүй (хугацаа дууссан холбоос г.м.) үед
+  document.addEventListener("load", (ev) => { const t = ev.target; if (t && t.tagName === "IMG" && t.dataset.path) markImg(t); }, true);
+  document.addEventListener("error", (ev) => {
+    const t = ev.target;
+    if (!t || t.tagName !== "IMG" || !t.dataset.path || !t.getAttribute("src")) return;
+    urlCache.delete(t.dataset.path); urlFailed.add(t.dataset.path); t.removeAttribute("src");
+    app.querySelectorAll("img[data-path]").forEach((i) => { if (i.dataset.path === t.dataset.path) { i.removeAttribute("src"); markImg(i); } });
+  }, true);
   /** Дэлгэц дээрх зургуудад signed URL авч өгнө (нэг удаагийн хүсэлтээр, кэштэй) */
   async function hydratePhotos() {
     if (!sb || !sb.storage) return;
     const apply = () => app.querySelectorAll("img[data-path]").forEach((img) => {
       const p = img.dataset.path, u = photoUrl(p);
       if (u && img.getAttribute("src") !== u) img.src = u;
-      img.closest(".ph-media")?.classList.toggle("ph-broken", !u && urlFailed.has(p));
+      markImg(img);
     });
     apply();
     const need = [...new Set([...app.querySelectorAll("img[data-path]")].map((i) => i.dataset.path))]
@@ -1772,8 +1788,9 @@
           <button type="button" class="icon-btn" data-action="photo-zoom" aria-pressed="${!!v.zoom}" aria-label="${v.zoom ? "Дэлгэцэнд багтаах" : "Бүтэн хэмжээгээр харах"}">${icon("zoom")}</button>
           <button type="button" class="icon-btn" data-action="photo-close" data-dlg-focus aria-label="Хаах">${icon("x")}</button>
         </div>
-        <div class="viewer-media${v.zoom ? " zoomed" : ""}">
-          <span class="ph-media">${photoImg(p.storage_path, photoAlt(p), "full")}</span>
+        <div class="viewer-stage">
+          <div class="viewer-media${v.zoom ? " zoomed" : ""}"><span class="ph-media">${photoImg(p.storage_path, photoAlt(p), "full")}</span></div>
+          <div class="vm-error" role="alert"><p>Зураг ачаалж чадсангүй.</p><button type="button" class="btn btn-secondary btn-sm" data-action="photo-retry" data-path="${esc(p.storage_path)}">Дахин оролдох</button></div>
           ${prev ? `<button type="button" class="icon-btn vnav prev" data-action="photo-go" data-id="${prev}" aria-label="Өмнөх зураг">${icon("chevLeft")}</button>` : ""}
           ${next ? `<button type="button" class="icon-btn vnav next" data-action="photo-go" data-id="${next}" aria-label="Дараагийн зураг">${icon("chevRight")}</button>` : ""}
         </div>
@@ -1781,6 +1798,7 @@
           ${p.description ? `<p class="vi-desc">${esc(p.description)}</p>` : ""}
           <dl class="facts vi-facts">
             <dt>Оруулсан</dt><dd>${esc(p.uploader_name || "—")} · ${ROLE_NAME[p.uploader_role] || ""}</dd>
+            <dt>Ангилал</dt><dd>${PHOTO_KINDS[p.kind] || "—"}</dd>
             <dt>Огноо</dt><dd>${formatLong(dateOfTs(p.created_at))}, ${time}${edited ? " · засварласан" : ""}</dd>
             ${state.user.role !== "student" && s ? `<dt>Сурагч</dt><dd>${esc(s.full_name)}</dd>` : ""}
             <dt>Даалгавар</dt><dd>${task ? esc(task.title) : "—"}</dd>
@@ -2045,6 +2063,7 @@
       case "photo-filter": ui.photoFilter[el.dataset.sid] = el.dataset.f; render(); break;
       case "photo-open": ui.viewer = { id, list: (el.dataset.list || id).split(","), zoom: false }; delete ui.status.pcdel; render(); break;
       case "photo-go": if (ui.viewer) { ui.viewer.id = id; ui.viewer.zoom = false; delete ui.status.pcdel; render(); } break;
+      case "photo-retry": { const p = el.dataset.path; urlFailed.delete(p); urlCache.delete(p); render(); break; }
       case "photo-zoom": if (ui.viewer) { ui.viewer.zoom = !ui.viewer.zoom; render(); } break;
       case "photo-close": ui.viewer = null; render(); break;
       case "photo-edit": { const p = db.photos.find((x) => x.id === id); if (!p) break; ui.viewer = null; openUpload({ sid: p.student_id, editId: id }); render(); break; }
