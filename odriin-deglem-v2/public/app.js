@@ -105,6 +105,7 @@
     if (/JWT|expired|refresh token/i.test(msg)) return "Нэвтрэлтийн хугацаа дууссан. Дахин нэвтэрнэ үү.";
     if (code === "23514") return /[А-Яа-яЁёӨөҮү]/.test(msg) ? msg : "Оруулсан утга зөвшөөрөгдөх хязгаараас гарсан байна.";
     if (code === "23505") return "Ийм бүртгэл аль хэдийн байна.";
+    if (code === "22P02" && /skip/.test(msg)) return "«Өнөөдөр байхгүй» сонголт сервер дээр идэвхжээгүй байна. Багшид хэлээрэй.";
     return msg || "Тодорхойгүй алдаа гарлаа.";
   }
   /** Хариуг шалгана. Бичих үйлдэл 0 мөр өөрчилсөн бол (RLS татгалзсан) амжилттай гэж үзэхгүй. */
@@ -158,6 +159,20 @@
   }
   const photoSig = () => db.photos.map((p) => p.id + p.updated_at).join() + "|" + db.photo_comments.map((c) => c.id).join();
 
+  /** Багшийн тэмдэглэл. author_name багана (17_note_author_name.sql) байхгүй бол түүнгүйгээр ачаална. */
+  const NOTE_COLS = "id, student_id, author_id, log_date, body, share_with_parent, created_at";
+  let noteNameCol = true;
+  async function loadNotes() {
+    const q = (cols) => must(sb.from("teacher_notes").select(cols).order("created_at", { ascending: false }).limit(300));
+    if (noteNameCol) {
+      try { return await q(NOTE_COLS + ", author_name"); } catch (e) {
+        if (!(e && (e.code === "42703" || e.code === "PGRST204" || /author_name/.test(String(e.message || ""))))) throw e;
+        noteNameCol = false;
+      }
+    }
+    return q(NOTE_COLS);
+  }
+
   async function loadData() {
     const t = today(), from = addDays(t, -HISTORY_DAYS), to = addDays(t, 1), seq = taskSeq;
     const [profiles, sps, tasks, comps, sched, logs, notes, goals, rewards, txs] = await Promise.all([
@@ -167,7 +182,7 @@
       must(sb.from("task_completions").select("task_id, student_id, log_date, status, points").gte("log_date", from).lte("log_date", to)),
       must(sb.from("schedule_items").select("id, student_id, start_time, period, activity, sort")),
       must(sb.from("daily_logs").select("*").gte("log_date", from).lte("log_date", to)),
-      must(sb.from("teacher_notes").select("id, student_id, author_id, log_date, body, share_with_parent, created_at").order("created_at", { ascending: false }).limit(300)),
+      loadNotes(),
       must(sb.from("day_goals").select("student_id, log_date, goal").gte("log_date", from).lte("log_date", to)),
       must(sb.from("rewards").select("id, student_id, title, description, icon, cost, active, sort")),
       must(sb.from("reward_transactions").select("id, student_id, kind, points, reward_id, title, icon, note, created_at").order("created_at", { ascending: false }).limit(300)),
@@ -213,18 +228,20 @@
   const dayGoal = (sid, date) => db.day_goals.find((g) => g.student_id === sid && g.log_date === date)?.goal || "";
   const points = (sid) => db.points[sid] || { earned: 0, spent: 0, adjusted: 0, balance: 0 };
 
-  /** Ахиц: хийсэн = 1, хэсэгчлэн = 0.5, дэмжлэг хэрэгтэй = 0 */
+  /** Ахиц: хийсэн = 1, хэсэгчлэн = 0.5, дэмжлэг хэрэгтэй = 0. «Өнөөдөр байхгүй» (skip) тооцохгүй. */
   function progress(sid, date) {
     const tasks = tasksOf(sid), st = statusMap(sid, date);
-    let score = 0, done = 0, help = 0;
+    let score = 0, done = 0, help = 0, skip = 0;
     const byCat = {};
     for (const t of tasks) {
       const s = st.get(t.id), v = s === "done" ? 1 : s === "partial" ? 0.5 : 0;
+      if (s === "skip") { skip++; continue; }
       score += v; if (s === "done") done++; if (s === "help") help++;
       byCat[t.category] = byCat[t.category] || { score: 0, total: 0 };
       byCat[t.category].score += v; byCat[t.category].total++;
     }
-    return { total: tasks.length, done, help, pct: tasks.length ? Math.round((score / tasks.length) * 100) : 0, byCat, statuses: st };
+    const total = tasks.length - skip;
+    return { total, done, help, skip, pct: total ? Math.round((score / total) * 100) : 0, byCat, statuses: st };
   }
 
   /* ================= 4. ӨГӨГДӨЛ ӨӨРЧЛӨХ ҮЙЛДЛҮҮД ================= */
@@ -559,6 +576,8 @@
 
   /* ================= 7. ТУСЛАХ HTML ФУНКЦ, ICON ================= */
 
+  /** Тэмдэглэл бичсэн багш: нэг сурагчид хэд хэдэн багш байж болно */
+  const noteAuthor = (n) => (n.author_name ? n.author_name : state.user && n.author_id === state.user.id ? "Та" : "Багш");
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
   const PATHS = {
@@ -613,7 +632,7 @@
   const progressBar = (pct, label, thin) =>
     `<div class="progress${thin ? " thin" : ""}" role="progressbar" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><div style="width:${pct}%"></div></div>`;
   const statusPill = (s) => !s ? '<span class="status none">Хийгээгүй</span>'
-    : `<span class="status ${s}">${{ done: "Хийсэн", partial: "Хэсэгчлэн", help: "Дэмжлэг хэрэгтэй" }[s]}</span>`;
+    : `<span class="status ${s}">${{ done: "Хийсэн", partial: "Хэсэгчлэн", help: "Дэмжлэг хэрэгтэй", skip: "Өнөөдөр байхгүй" }[s]}</span>`;
   const empty = (title, text = "") => `<div class="empty"><p>${esc(title)}</p>${text ? `<p>${text}</p>` : ""}</div>`;
   const errorAlert = (text) => `<div class="alert error" role="alert">${icon("alert")}<p>${esc(text)}</p></div>`;
   const pageHead = (title, eyebrow, lead) =>
@@ -771,6 +790,7 @@
       const items = tasks.filter((t) => t.category === c.id);
       if (!items.length) return "";
       const done = items.filter((t) => st.get(t.id) === "done").length;
+      const counted = items.filter((t) => st.get(t.id) !== "skip").length;
       const unfinished = items.some((t) => !st.get(t.id));
       const key = `${sid}:${date}:${c.id}`;
       let open = ui.open[key];
@@ -781,7 +801,7 @@
         <button type="button" class="group-toggle" data-action="toggle-group" data-key="${key}" aria-expanded="${open}" aria-controls="g-${key}" id="gt-${key}">
           ${c.id === "interest" ? `<span class="group-icon">${icon("ball")}</span>` : ""}
           <span class="grow">${c.label}</span>
-          <span class="num small ${done === items.length ? "ok-text" : "muted"}">${done}/${items.length}</span>
+          <span class="num small ${done === counted ? "ok-text" : "muted"}">${done}/${counted}</span>
           <span class="chev">${icon("chevDown")}</span>
         </button>
         <ul class="list" id="g-${key}" ${open ? "" : "hidden"} style="padding-bottom:8px">
@@ -794,7 +814,7 @@
     const done = status === "done", wait = ui.pending.has(t.id) ? "disabled" : "";
     const meta = [SLOTS[t.slot], t.minutes ? `${t.minutes} мин` : "", t.points ? `${t.points} оноо` : ""].filter(Boolean).join(" · ");
     return `
-    <li class="task${done ? " done" : ""}" style="border:0">
+    <li class="task${done ? " done" : ""}${status === "skip" ? " skip" : ""}" style="border:0">
       ${editable ? `<button type="button" class="check" id="chk-${t.id}" data-action="task" data-id="${t.id}" data-status="${done ? "" : "done"}" aria-pressed="${done}" ${wait}
           aria-label="${esc(t.title)}: ${done ? "хийсэн тэмдэглэгээг арилгах" : "хийсэн гэж тэмдэглэх"}">${icon("check")}</button>` : ""}
       <div class="grow">
@@ -802,9 +822,11 @@
         ${t.description ? `<p class="task-desc">${esc(t.description)}</p>` : ""}
         <p class="task-meta">${meta}</p>
         ${taskPhotoStrip(t, date)}
-        ${editable ? `<div class="task-opts">
-          <button type="button" class="opt-btn partial" id="par-${t.id}" data-action="task" data-id="${t.id}" data-status="${status === "partial" ? "" : "partial"}" aria-pressed="${status === "partial"}" ${wait}>Хэсэгчлэн хийсэн</button>
-          <button type="button" class="opt-btn help" id="hlp-${t.id}" data-action="task" data-id="${t.id}" data-status="${status === "help" ? "" : "help"}" aria-pressed="${status === "help"}" ${wait}>Дэмжлэг хэрэгтэй</button>
+        ${editable && !done ? `<div class="task-opts">${status === "skip" ? "" : `
+          <button type="button" class="opt-btn partial" id="par-${t.id}" data-action="task" data-id="${t.id}" data-status="${status === "partial" ? "" : "partial"}" aria-pressed="${status === "partial"}" ${wait}>Хагас хийсэн</button>
+          <button type="button" class="opt-btn help" id="hlp-${t.id}" data-action="task" data-id="${t.id}" data-status="${status === "help" ? "" : "help"}" aria-pressed="${status === "help"}" ${wait}>Тусламж хэрэгтэй</button>`}
+          <button type="button" class="opt-btn skip" id="skp-${t.id}" data-action="task" data-id="${t.id}" data-status="${status === "skip" ? "" : "skip"}" aria-pressed="${status === "skip"}" ${wait}
+            title="Өнөөдөр энэ хичээл, ажил байхгүй бол дарна. Хувьд тооцохгүй.">Өнөөдөр байхгүй</button>
         </div>` : ""}
       </div>
       ${editable ? "" : statusPill(status)}
@@ -874,7 +896,7 @@
       </section>
       ${ui.status.task && ui.status.task.ok === false ? errorAlert("Хадгалагдсангүй: " + ui.status.task.text) : ""}
       <section class="card">
-        <div class="card-head"><div><h2>Хийх зүйлс</h2><p>Хийснээ тэмдэглэ. Хэцүү байвал «Дэмжлэг хэрэгтэй»-г сонго.</p></div></div>
+        <div class="card-head"><div><h2>Хийх зүйлс</h2><p>Хийсэн бол дөрвөлжин дээр дар. Хэцүү байвал «Тусламж хэрэгтэй». Өнөөдөр байхгүй бол «Өнөөдөр байхгүй».</p></div></div>
         <div class="card-body">${p.total ? taskGroups(s.id, date, editable) : empty("Даалгавар оноогдоогүй байна", "Багш тань даалгавар нэмэхэд энд харагдана.")}</div>
       </section>
       <section class="card card-pad">
@@ -1019,7 +1041,7 @@
   /** Нэг өдрийн үзүүлэлт. Бүртгэлгүй өдрийг 0% гэж тооцохгүй: pct = null. */
   function dayStats(s, d) {
     const logs = db.task_logs.filter((l) => l.student_id === s.id && l.log_date === d), h = dailyLog(s.id, d), p = progress(s.id, d);
-    const taskRec = logs.length > 0;
+    const taskRec = logs.some((l) => l.status !== "skip") && p.total > 0;
     return {
       d, taskRec, rec: taskRec || !!h, h,
       pct: taskRec ? p.pct : null, done: p.done, total: p.total, help: p.help,
@@ -1297,7 +1319,7 @@
             ${note ? `<div class="nd"><p class="muted xs">Сурагчийн тэмдэглэл</p><p>${esc(note)}</p></div>` : ""}
             ${h && h.sleep_note ? `<div class="nd"><p class="muted xs">${byGuardian ? "Эцэг эхийн ажиглалт" : "Нойр, ажиглалт"}</p><p>${esc(h.sleep_note)}</p></div>` : ""}
             ${pResp.map((x) => `<div class="nd"><p class="muted xs">Эцэг эх · «${esc(db.parent_tasks.find((pt) => pt.id === x.task_id).title)}»</p><p>${esc(x.comment)}</p></div>`).join("")}
-            ${notes.map((n) => `<div class="nd"><p class="muted xs">Багшийн тэмдэглэл${n.share_with_parent ? "" : " · зөвхөн багшид"}</p><p>${esc(n.body)}</p></div>`).join("")}
+            ${notes.map((n) => `<div class="nd"><p class="muted xs">${esc(noteAuthor(n))}${n.share_with_parent ? "" : " · зөвхөн багшид"}</p><p>${esc(n.body)}</p></div>`).join("")}
             ${!note && !(h && h.sleep_note) && !pResp.length && !notes.length ? '<p class="muted" style="font-size:15px">Энэ өдөр тэмдэглэл бичигдээгүй.</p>' : ""}
           </div></section>
       </div>`;
@@ -1461,7 +1483,7 @@
         </form>
         ${notes.length ? `<ul class="list" style="border-top:1px solid var(--line)">${notes.map((n) => `
           <li class="list-row" style="align-items:flex-start">
-            <div class="grow"><p style="white-space:pre-wrap;font-size:15px">${esc(n.body)}</p><p class="muted xs" style="margin-top:4px">${formatLong(n.log_date)} · ${n.share_with_parent ? "Эцэг эхтэй хуваалцсан" : "Зөвхөн багш"}</p></div>
+            <div class="grow"><p style="white-space:pre-wrap;font-size:15px">${esc(n.body)}</p><p class="muted xs" style="margin-top:4px">${esc(noteAuthor(n))} · ${formatLong(n.log_date)} · ${n.share_with_parent ? "Эцэг эхтэй хуваалцсан" : "Зөвхөн багш"}</p></div>
             ${n.author_id === state.user.id ? `<button type="button" class="icon-btn danger" data-action="del-note" data-id="${n.id}" aria-label="Тэмдэглэл устгах" ${dis("tnote")}>${icon("trash", "sm")}</button>` : ""}
           </li>`).join("")}</ul>` : '<p class="muted" style="padding:16px 20px;border-top:1px solid var(--line);font-size:15px">Тэмдэглэл алга.</p>'}
       </section>
@@ -1519,7 +1541,7 @@
       ${dailyLogForm(child, date, "guardian")}
       <section class="card"><div class="card-head"><h2>Багшийн тэмдэглэл</h2></div>
         ${notes.length ? `<ul class="list card-body">${notes.map((n) => `<li class="list-row" style="align-items:flex-start"><span class="muted">${icon("message")}</span>
-          <div class="grow"><p style="white-space:pre-wrap;font-size:15px">${esc(n.body)}</p><p class="muted xs" style="margin-top:4px">${formatLong(n.log_date)}</p></div></li>`).join("")}</ul>`
+          <div class="grow"><p style="white-space:pre-wrap;font-size:15px">${esc(n.body)}</p><p class="muted xs" style="margin-top:4px">${n.author_name ? esc(n.author_name) + " · " : ""}${formatLong(n.log_date)}</p></div></li>`).join("")}</ul>`
           : '<p class="muted" style="padding:8px 20px 20px;font-size:15px">Одоогоор тэмдэглэл алга.</p>'}</section>
     </div>`;
   }
